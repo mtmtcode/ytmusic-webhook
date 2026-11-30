@@ -10,7 +10,26 @@ async function permitted(target) {
   if (!await chrome.permissions.contains({ origins: [targetOrigin(target)] })) throw new Error('送信先への接続権限がありません。設定画面で保存し直してください。');
 }
 function keyOf(song) { return JSON.stringify([song.title.trim(), song.artist.trim()]); }
-function makeJob(song, revision) { return { song, key: keyOf(song), revision, token: crypto.randomUUID(), attempts: 0 }; }
+// playId identifies one playback session, so resuming the same song after a stop is sent again.
+function makeJob(song, revision, event, playId) { return { song, event, key: JSON.stringify([event, playId, keyOf(song)]), revision, token: crypto.randomUUID(), attempts: 0 }; }
+function eventOf(playback) {
+  if (!playback) return null;
+  if (playback.playing) return 'song';
+  return playback.playId ? 'stop' : null; // A song that was never playing has no stop to report.
+}
+// Queue the current playback state for matching targets and drop unsent work for the others.
+function enqueue(config, deliveries, playback) {
+  const event = eventOf(playback);
+  for (const target of config.targets) {
+    const matches = config.enabled && target.enabled && event && (target.trigger ?? 'song') === event;
+    deliveries[target.id] = { ...deliveries[target.id], pending: matches ? makeJob(playback.song, config.revision, event, playback.playId) : null };
+  }
+}
+async function transition(playback) {
+  const { config, deliveries = {} } = await read(['config', 'deliveries']);
+  enqueue(config, deliveries, playback);
+  await write({ playback, deliveries });
+}
 async function mutateDelivery(id, fn) {
   return serial(async () => {
     const { deliveries = {} } = await read('deliveries');
@@ -21,7 +40,7 @@ async function mutateDelivery(id, fn) {
 }
 const ready = serial(async () => {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  const old = await read(['config', 'settings', 'deliveries', 'active', 'pending', 'inflight']);
+  const old = await read(['config', 'settings', 'deliveries', 'active', 'pending', 'inflight', 'observedSong', 'playback']);
   const config = migrateConfig(old.config) || { ...migrateSettings(old.settings), revision: crypto.randomUUID() };
   const deliveries = old.deliveries || {};
   for (const state of Object.values(deliveries)) {
@@ -35,8 +54,9 @@ const ready = serial(async () => {
   }
   // Legacy POST may have completed without its ID. Do not recreate that delivery.
   if (!old.config && old.inflight) await status('旧バージョンのPOST結果が不明です。LaMetric側の表示を確認してください。');
-  await write({ config, deliveries });
-  await chrome.storage.local.remove(['settings', 'active', 'pending', 'inflight', 'lastSent', 'observed']);
+  const playback = old.playback || (old.observedSong ? { song: old.observedSong, playing: true, playId: crypto.randomUUID() } : undefined);
+  await write(playback ? { config, deliveries, playback } : { config, deliveries });
+  await chrome.storage.local.remove(['settings', 'active', 'pending', 'inflight', 'lastSent', 'observed', 'observedSong']);
 });
 async function clearJob(id, job, patch = {}) {
   await mutateDelivery(id, state => ({ ...state, ...patch, pending: state.pending?.token === job.token ? null : state.pending }));
@@ -75,7 +95,7 @@ async function processTarget(id) {
     await mutateDelivery(id, latest => ({ ...latest, inflight: { token: job.token } }));
     await sendRequest(target, target.method ?? 'POST', { body: targetBody(target, job.song) });
     await clearJob(id, job, { inflight: null, lastKey: job.key, lastRevision: job.revision });
-    await deliveryStatus(id, `送信済み：${songText(job.song)}`);
+    await deliveryStatus(id, job.event === 'stop' ? `停止を送信済み：${songText(job.song)}` : `送信済み：${songText(job.song)}`);
   } catch (error) {
     await deliveryStatus(id, error.message + (error.ambiguous ? ' 配信結果が不明のため自動再送しません。' : ''));
     await mutateDelivery(id, latest => {
@@ -88,7 +108,7 @@ async function processTarget(id) {
 async function acceptSong(message, sender) {
   if (sender.id !== chrome.runtime.id || !sender.tab || !sender.url?.startsWith('https://music.youtube.com/')) throw new Error('許可されていない送信元です。');
   if (!songText(message.song)) throw new Error('曲名とアーティスト名が必要です。');
-  const { source, config, observedSong, deliveries = {} } = await read(['source', 'config', 'observedSong', 'deliveries']);
+  const { source, playback: previous } = await read(['source', 'playback']);
   const now = Date.now();
   if (source && source.tabId !== sender.tab.id && now - source.at < 10000) {
     let exists = true;
@@ -97,20 +117,26 @@ async function acceptSong(message, sender) {
   }
   await write({ source: { tabId: sender.tab.id, playing: !!message.song.playing, at: now } });
   const song = { title: message.song.title.trim(), artist: message.song.artist.trim() };
-  if (observedSong && keyOf(observedSong) === keyOf(song)) return;
-  for (const target of config.targets) {
-    deliveries[target.id] = { ...deliveries[target.id], pending: config.enabled && target.enabled ? makeJob(song, config.revision) : null };
-  }
-  await write({ observedSong: song, deliveries });
+  const playing = !!message.song.playing, same = previous && keyOf(previous.song) === keyOf(song);
+  if (previous?.playing === playing && same) return;
+  if (playing) return transition({ song, playing: true, playId: crypto.randomUUID() });
+  // Already stopped: remember a song changed while paused, without another stop.
+  if (previous && !previous.playing) { await write({ playback: { ...previous, song } }); return; }
+  await transition({ song, playing: false, playId: previous?.playing ? previous.playId : null });
+}
+// Closing the playing tab counts as stopping playback.
+async function tabClosed(tabId) {
+  const { source, playback } = await read(['source', 'playback']);
+  if (source?.tabId !== tabId) return;
+  await chrome.storage.local.remove(['source']);
+  if (playback?.playing) await transition({ ...playback, playing: false });
 }
 async function saveConfig(value) {
   const config = { ...validateConfig(value), revision: crypto.randomUUID() };
   for (const target of config.targets) await permitted(target);
-  const { observedSong, deliveries = {} } = await read(['observedSong', 'deliveries']);
+  const { playback, deliveries = {} } = await read(['playback', 'deliveries']);
   for (const [id, state] of Object.entries(deliveries)) deliveries[id] = { ...state, pending: null };
-  for (const target of config.targets) {
-    deliveries[target.id] = { ...deliveries[target.id], pending: config.enabled && target.enabled && observedSong ? makeJob(observedSong, config.revision) : null };
-  }
+  enqueue(config, deliveries, playback);
   await write({ config, deliveries });
   await status('設定を保存しました。');
 }
@@ -129,6 +155,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   task.then(() => { respond({ ok: true }); kick(); }, error => respond({ ok: false, error: error.message }));
   return true;
 });
+chrome.tabs.onRemoved.addListener(tabId => { serial(() => tabClosed(tabId)).then(kick, error => status(error.message)); });
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'recover') kick(); });
 chrome.runtime.onStartup.addListener(kick);
 chrome.runtime.onInstalled.addListener(kick);

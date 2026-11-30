@@ -6,15 +6,17 @@ export const LAMETRIC_DIY_TEMPLATE = JSON.stringify({ frames: [{ icon: 'i54031',
 export const SAMPLE = { title: '接続テスト', artist: 'YouTube Music' };
 const VARIABLES = ['source', 'title', 'artist'];
 export const HTTP_METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE'];
+// 'song' sends when a new song starts playing; 'stop' sends once when playback stops.
+export const TRIGGERS = ['song', 'stop'];
 export const hasRequestBody = method => method !== 'GET';
 export const targetBody = (target, song) => hasRequestBody(target.method ?? 'POST') ? renderTemplate(target.template, song) : undefined;
 export function newTarget(preset = 'webhook') {
   if (preset === 'lametric-diy') return { id: crypto.randomUUID(), name: 'LaMetric TIME - My Data DIY', preset, enabled: true,
     url: 'http://<DEVICE_IP>:8080/api/v2/widget/update/com.lametric.diy.devwidget/<WIDGET_ID>',
-    method: 'POST', auth: { type: 'basic', username: 'dev', password: '' }, template: LAMETRIC_DIY_TEMPLATE };
+    method: 'POST', trigger: 'song', auth: { type: 'basic', username: 'dev', password: '' }, template: LAMETRIC_DIY_TEMPLATE };
   return { id: crypto.randomUUID(), name: preset === 'lametric' ? 'LaMetric TIME' : 'Webhook', preset, enabled: true,
     url: preset === 'lametric' ? 'http://192.168.1.20:8080/api/v2/device/notifications' : 'http://raspberrypi.local:3000/now-playing',
-    method: 'POST', auth: preset === 'lametric' ? { type: 'basic', username: 'dev', password: '' } : { type: 'none' },
+    method: 'POST', trigger: 'song', auth: preset === 'lametric' ? { type: 'basic', username: 'dev', password: '' } : { type: 'none' },
     template: preset === 'lametric' ? LAMETRIC_TEMPLATE : WEBHOOK_TEMPLATE };
 }
 export function parseEndpoint(input) {
@@ -60,6 +62,8 @@ export function validateTarget(value) {
   const url = parseEndpoint(value.url);
   const method = value.method === undefined ? 'POST' : value.method;
   if (!HTTP_METHODS.includes(method)) throw new Error('未対応のHTTPメソッドです。');
+  const trigger = value.trigger === undefined ? 'song' : value.trigger;
+  if (!TRIGGERS.includes(trigger)) throw new Error('送信タイミングが不正です。');
   if (typeof value.enabled !== 'boolean') throw new Error('送信先のON/OFFが不正です。');
   const supplied = value.auth || { type: 'none' };
   let auth;
@@ -79,23 +83,23 @@ export function validateTarget(value) {
   }
   if (value.preset === 'lametric-diy' && (auth.type !== 'basic' || auth.username !== 'dev')) throw new Error('LaMetricはBasic認証・ユーザー名devを使用します。');
   if (hasRequestBody(method)) renderTemplate(value.template, SAMPLE);
-  return { id: value.id, name, preset: value.preset, enabled: value.enabled, url: url.href, method, auth, template: value.template };
+  return { id: value.id, name, preset: value.preset, enabled: value.enabled, url: url.href, method, trigger, auth, template: value.template };
 }
 export function validateConfig(value) {
   if (typeof value?.enabled !== 'boolean' || !Array.isArray(value.targets) || value.targets.length > 20) throw new Error('設定には最大20件の送信先を指定してください。');
   const targets = value.targets.map(validateTarget);
   if (new Set(targets.map(target => target.id)).size !== targets.length) throw new Error('送信先IDが重複しています。');
-  return { version: 5, enabled: value.enabled, targets };
+  return { version: 6, enabled: value.enabled, targets };
 }
 export function migrateSettings(settings) {
-  if (!settings?.host) return { version: 5, enabled: false, targets: [] };
-  return { version: 5, enabled: !!settings.enabled, targets: [{ ...newTarget('lametric'), id: 'lametric', url: `http://${normalizeHost(settings.host)}:8080/api/v2/device/notifications`, template: JSON.stringify({ priority: 'info', model: { cycles: settings.cycles ?? 1, frames: [{ icon: 'i54031', text: '{{title}}' }, { icon: 'i77552', text: '{{artist}}' }] } }, null, 2), auth: { type: 'basic', username: 'dev', password: settings.apiKey } }] };
+  if (!settings?.host) return { version: 6, enabled: false, targets: [] };
+  return { version: 6, enabled: !!settings.enabled, targets: [{ ...newTarget('lametric'), id: 'lametric', url: `http://${normalizeHost(settings.host)}:8080/api/v2/device/notifications`, template: JSON.stringify({ priority: 'info', model: { cycles: settings.cycles ?? 1, frames: [{ icon: 'i54031', text: '{{title}}' }, { icon: 'i77552', text: '{{artist}}' }] } }, null, 2), auth: { type: 'basic', username: 'dev', password: settings.apiKey } }] };
 }
 // Upgrade saved templates without invalidating custom payloads or changing credentials.
 export function migrateConfig(config) {
   if (!config) return null;
-  return { ...config, version: 5, targets: config.targets.map(target => {
-    const { cycles, ...rest } = { method: 'POST', ...target };
+  return { ...config, version: 6, targets: config.targets.map(target => {
+    const { cycles, ...rest } = { method: 'POST', trigger: 'song', ...target };
     if (config.version >= 5) return rest;
     const parsed = JSON.parse(target.template);
     const frames = parsed?.model?.frames;
