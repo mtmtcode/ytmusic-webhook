@@ -5,6 +5,8 @@ const lametric = () => validateTarget({ ...newTarget('lametric'), id: 'clock', a
 const webhook = () => ({ ...newTarget('webhook'), id: 'pi' });
 const config = targets => ({ version: 4, revision: 'r1', enabled: true, targets });
 const job = title => ({ song: { title, artist: 'Artist' }, key: JSON.stringify([title, 'Artist']), revision: 'r1', token: title, attempts: 0 });
+// Title of the last delivered song, independent of the per-playback ID in the key.
+const sentTitle = state => state?.lastKey && JSON.parse(JSON.parse(state.lastKey)[2])[0];
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function settle() { for (let i = 0; i < 20; i++) await tick(); }
 async function until(predicate) { for (let i = 0; i < 400; i++) { if (predicate()) return; await tick(); } throw new Error('Worker did not settle'); }
@@ -20,7 +22,7 @@ async function worker(initial = {}, fetcher = async () => Response.json({ succes
       async set(value) { Object.assign(data, structuredClone(value)); }, async remove(keys) { keys.forEach(key => delete data[key]); }, async setAccessLevel() {}
     } },
     permissions: { async contains() { return true; } }, alarms: { async get() { return {}; }, async create() {}, onAlarm: event('alarm') },
-    action: { onClicked: event('action') }, tabs: { async get(id) { return { id }; } }
+    action: { onClicked: event('action') }, tabs: { async get(id) { return { id }; }, onRemoved: event('tabRemoved') }
   };
   const calls = [];
   globalThis.fetch = async (url, options) => { calls.push({ url, ...options }); return fetcher(url, options); };
@@ -68,9 +70,9 @@ test('worker lifecycle, multi-destination delivery and concurrency', async t => 
   });
   await t.test('deduplicate reports and tabs; LaMetric only POSTs', async () => {
     const w = await worker();
-    await w.song('A'); await until(() => w.data.deliveries.clock?.lastKey === job('A').key && !w.data.deliveries.clock.pending); await settle();
+    await w.song('A'); await until(() => sentTitle(w.data.deliveries.clock) === 'A' && !w.data.deliveries.clock.pending); await settle();
     await w.song('A'); await w.song('Other', 2); await settle(); assert.equal(w.calls.length, 1);
-    await w.song('B'); await until(() => w.data.deliveries.clock?.lastKey === job('B').key); await settle();
+    await w.song('B'); await until(() => sentTitle(w.data.deliveries.clock) === 'B'); await settle();
     assert.deepEqual(w.calls.map(c => c.method), ['POST', 'POST']);
   });
   await t.test('each destination gets its own JSON and success state', async () => {
@@ -97,7 +99,7 @@ test('worker lifecycle, multi-destination delivery and concurrency', async t => 
     });
     await w.song('A'); await until(() => release);
     await w.song('B'); await w.song('C'); release();
-    await until(() => w.data.deliveries.clock?.lastKey === job('C').key); await settle();
+    await until(() => sentTitle(w.data.deliveries.clock) === 'C'); await settle();
     assert.deepEqual(w.calls.map(c => c.method), ['POST', 'POST']);
     assert.deepEqual(JSON.parse(w.calls.at(-1).body).model.frames, [{ icon: 'i54031', text: 'C' }, { icon: 'i77552', text: 'Artist' }]);
   });
@@ -171,6 +173,49 @@ test('worker lifecycle, multi-destination delivery and concurrency', async t => 
     const response = await w.save(config([webhook()])); await settle();
     assert.equal(response.ok, false); assert.match(response.error, /権限/);
     assert.deepEqual(w.data.config, before); assert.equal(w.calls.length, 0);
+  });
+  await t.test('stop targets receive playback stops; resuming resends the song', async () => {
+    const stop = { ...webhook(), id: 'stop', url: 'http://raspberrypi.local:3000/stopped', method: 'PUT', trigger: 'stop', template: '{"stopped":"{{title}}"}' };
+    const w = await worker({ config: config([webhook(), stop]) });
+    const urls = () => w.calls.map(call => call.url.split('/').pop());
+    await w.song('A'); await until(() => w.data.deliveries.pi?.lastKey); await settle();
+    assert.deepEqual(urls(), ['now-playing']);
+    await w.song('A', 1, false); await until(() => w.data.deliveries.stop?.lastKey); await settle();
+    assert.deepEqual(urls(), ['now-playing', 'stopped']);
+    assert.equal(w.calls[1].method, 'PUT');
+    assert.deepEqual(JSON.parse(w.calls[1].body), { stopped: 'A' });
+    assert.match(w.data.deliveries.stop.status.message, /停止/);
+    await w.song('A', 1, false); await w.song('B', 1, false); await settle();
+    assert.equal(w.calls.length, 2); // Repeated pauses and songs changed while paused send nothing.
+    await w.song('A'); await until(() => w.calls.length === 3); await settle();
+    assert.deepEqual(urls().at(-1), 'now-playing');
+    w.events.tabRemoved(2); await settle(); assert.equal(w.calls.length, 3); // Not the playing tab.
+    w.events.tabRemoved(1); await until(() => w.calls.length === 4); await settle();
+    assert.deepEqual(JSON.parse(w.calls[3].body), { stopped: 'A' });
+  });
+  await t.test('a paused song that never played sends nothing; saving while stopped resends the stop', async () => {
+    const stop = { ...webhook(), id: 'stop', trigger: 'stop' };
+    const w = await worker({ config: config([lametric(), stop]) });
+    await w.song('A', 1, false); await settle();
+    assert.equal(w.calls.length, 0);
+    await w.save(config([lametric(), stop])); await settle();
+    assert.equal(w.calls.length, 0);
+    await w.song('A'); await until(() => w.data.deliveries.clock?.lastKey); await settle();
+    await w.song('A', 1, false); await until(() => w.data.deliveries.stop?.lastKey); await settle();
+    await w.save(config([lametric(), stop])); await until(() => w.calls.length === 3); await settle();
+    assert.deepEqual(w.calls.map(call => call.url.includes('raspberrypi')), [false, true, true]);
+  });
+  await t.test('a stop cancels an unsent song for song targets', async () => {
+    let release;
+    const stop = { ...webhook(), id: 'stop', trigger: 'stop' };
+    const w = await worker({ config: config([lametric(), stop]) }, async () => new Promise(resolve => { release = () => resolve(new Response(null, { status: 204 })); }));
+    await w.song('A'); await until(() => release);
+    await w.song('B'); assert.equal(w.data.deliveries.clock.pending.song.title, 'B');
+    await w.song('B', 1, false);
+    assert.equal(w.data.deliveries.clock.pending, null);
+    assert.equal(w.data.deliveries.stop.pending.event, 'stop');
+    release(); await until(() => w.calls.length === 2); release(); await settle();
+    assert.deepEqual(w.calls.map(call => call.url.includes('raspberrypi')), [false, true]);
   });
   await t.test('reject untrusted options operations and invalid metadata', async () => {
     const w = await worker(); await settle();

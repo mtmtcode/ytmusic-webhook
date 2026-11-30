@@ -5,7 +5,7 @@ const field = (card, key) => card.querySelector(`[data-field="${key}"]`);
 function rawTarget(card) {
   const get = key => field(card, key).value;
   return { id: card.dataset.id, name: get('name'), preset: card.dataset.preset, enabled: field(card, 'enabled').checked,
-    url: get('url'), method: get('method'), template: get('template'),
+    url: get('url'), method: get('method'), trigger: get('trigger'), template: get('template'),
     auth: { type: get('authType'), username: get('username'), password: get('password'), token: get('token') } };
 }
 function refresh(card) {
@@ -30,6 +30,7 @@ function fill(card, target) {
   card.dataset.id = target.id;
   card.dataset.preset = target.preset;
   for (const key of ['name', 'url', 'method', 'template']) field(card, key).value = target[key];
+  field(card, 'trigger').value = target.trigger ?? 'song';
   field(card, 'enabled').checked = target.enabled;
   field(card, 'authType').value = target.auth.type;
   for (const key of ['username', 'password', 'token']) field(card, key).value = target.auth[key] || '';

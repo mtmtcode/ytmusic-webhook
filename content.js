@@ -17,7 +17,8 @@
     const key = JSON.stringify([song.title, song.artist, song.playing]);
     // Require a stable snapshot across two reads, avoiding intermediate DOM updates.
     if (key !== candidate) { candidate = key; candidateAt = Date.now(); schedule(); return; }
-    if (Date.now() - candidateAt < 450) { schedule(); return; }
+    // Pauses must last longer, so brief pauses between tracks are not reported as a stop.
+    if (Date.now() - candidateAt < (song.playing ? 450 : 3000)) { schedule(); return; }
     const heartbeat = Date.now() - Number(previous.split('\n')[1] || 0) >= 3000;
     if (previous.split('\n')[0] === key && !heartbeat) return;
     try {

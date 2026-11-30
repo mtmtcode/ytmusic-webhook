@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YouTube Music Webhook 設定</title><link rel="stylesheet" href="options.css"></head>
 <body><main>
 <h1>YouTube Music Webhook</h1>
-<p>曲が変わったとき、送信先ごとに選んだHTTPメソッドで送信します。LaMetric TIMEにも直接送れます。</p>
+<p>曲が変わったとき、または再生が停止したときに、送信先ごとに選んだHTTPメソッドで送信します。LaMetric TIMEにも直接送れます。</p>
 <form id="settings">
 <label class="toggle"><input id="enabled" type="checkbox">通知をONにする（全送信先）</label>
 <div id="targets"></div>
@@ -19,6 +19,8 @@
 <div class="card-heading"><h2>送信先</h2><button class="remove secondary" type="button">削除</button></div>
 <label>名前<input data-field="name" maxlength="80" autocomplete="off"></label>
 <label class="toggle"><input data-field="enabled" type="checkbox">この送信先を有効にする</label>
+<label>送信タイミング<select data-field="trigger"><option value="song">曲の再生開始・変更時</option><option value="stop">再生停止時</option></select></label>
+<p class="hint">再生停止時：一時停止が約3秒続いたとき、または再生中のタブを閉じたときに1回送信します。変数には停止した曲が入ります。再開すると「曲の再生開始・変更時」の送信先へ同じ曲を再送します。</p>
 <label>HTTPメソッド<select data-field="method"><option value="POST">POST</option><option value="GET">GET</option><option value="PUT">PUT</option><option value="PATCH">PATCH</option><option value="DELETE">DELETE</option></select></label>
 <p class="hint">GETは本文なしで送信します。曲情報をURLのクエリに追加する機能はありません。その他のメソッドはJSONを送信します。</p>
 <label>送信先URL<input data-field="url" type="url" spellcheck="false" autocomplete="off"></label>

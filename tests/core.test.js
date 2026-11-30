@@ -97,7 +97,7 @@ test('upgrade splits default LaMetric frames and preserves custom templates and 
   const custom = { ...clock, id: 'custom', template: '{"model":{"frames":[{"icon":"i123","text":"Now: {{text}}"}]}}' };
   const generic = { ...webhook(), template: '{"source":"{{source}}","title":"{{title}}","artist":"{{artist}}","text":"{{text}}"}' };
   const migrated = migrateConfig({ version: 3, enabled: true, targets: [old, custom, generic] });
-  assert.equal(migrated.version, 5);
+  assert.equal(migrated.version, 6);
   const model = JSON.parse(migrated.targets[0].template).model;
   assert.equal(model.cycles, 0);
   assert.deepEqual(model.frames, [{ icon: 'i54031', text: '{{title}}' }, { icon: 'i77552', text: '{{artist}}' }]);
@@ -120,7 +120,7 @@ test('My Data DIY preset renders direct frames and retains edited configuration'
   const payload = renderTemplate(target.template, { title: '曲名 "A"', artist: '歌手' });
   assert.deepEqual(payload, { frames: [{ icon: 'i54031', text: '曲名 "A"' }, { icon: 'i45197', text: '歌手' }] });
   const config = validateConfig({ enabled: true, targets: [target] });
-  assert.equal(config.version, 5);
+  assert.equal(config.version, 6);
   assert.deepEqual(validateConfig(migrateConfig(JSON.parse(JSON.stringify(config)))), config);
   for (const auth of [{ type: 'none' }, { type: 'basic', username: 'other', password: 'key' }]) assert.throws(() => validateTarget({ ...target, auth }), /Basic/);
   await sendRequest(target, 'POST', { body: payload, fetcher: async (url, options) => {
@@ -176,4 +176,19 @@ test('uncertain mutations do not permit automatic resending', async () => {
       await assert.rejects(sendRequest(webhook(), method, { fetcher }), error => error.ambiguous === ambiguous);
     }
   }
+});
+test('send triggers validate, default to song and migrate existing settings', () => {
+  const target = webhook();
+  for (const trigger of ['song', 'stop']) {
+    const config = validateConfig({ enabled: true, targets: [{ ...target, trigger }] });
+    assert.equal(config.targets[0].trigger, trigger);
+    assert.deepEqual(validateConfig(migrateConfig(config)), config);
+  }
+  for (const trigger of ['pause', '', null, 'SONG']) assert.throws(() => validateTarget({ ...target, trigger }), /送信タイミング/);
+  const { trigger, ...legacy } = target;
+  assert.equal(validateTarget(legacy).trigger, 'song');
+  const migrated = migrateConfig({ version: 5, enabled: true, targets: [legacy] });
+  assert.equal(migrated.version, 6);
+  assert.equal(migrated.targets[0].trigger, 'song');
+  assert.deepEqual(migrateConfig(migrated), migrated);
 });

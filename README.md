@@ -1,6 +1,6 @@
 # YouTube Music Webhook
 
-YouTube Musicの曲変更を検知し、好きなURLへ選択したHTTPメソッドで送信するChrome拡張。
+YouTube Musicの曲変更や再生停止を検知し、好きなURLへ選択したHTTPメソッドで送信するChrome拡張。
 
 ## インストール
 
@@ -18,6 +18,13 @@ YouTube Musicの曲変更を検知し、好きなURLへ選択したHTTPメソッ
 HTTPメソッドはPOST（既定）・GET・PUT・PATCH・DELETEから選べます。既存設定はPOSTを維持します。GETは本文なしで送信し、JSONテンプレートを使用しません。曲情報をURLのクエリに追加する機能はありません。それ以外はJSON本文を送ります。接続テストも選択したメソッドで実際に送信します。HTTP 2xxを成功とし、応答本文は問いません。LaMetricのプリセットは引き続きPOSTが既定です。
 
 変数は `{{title}}`（曲名）、`{{artist}}`（アーティスト）、`{{source}}`（`youtube-music`）。
+
+送信タイミングは送信先ごとに選べます。
+
+- **曲の再生開始・変更時**（既定）：再生中の曲が変わったときと、停止後に再生を再開したときに送ります。
+- **再生停止時**：一時停止が約3秒続いたとき、または再生中のタブを閉じたときに1回送ります。変数には停止した曲が入ります。Chromeの終了やPCのスリープでは送れません。
+
+曲表示用と停止時用で別々の送信先を追加すれば、再生中は曲を表示し、停止したら別の画面に切り替える、といった使い方ができます。
 
 ## 更新
 
@@ -42,7 +49,22 @@ My Data DIYの設定手順：
 
 POST / `application/json` で、ルート直下の `frames` に曲名とアーティストを送ります。通知用の `priority`・`model`・`cycles` は含めません。認証情報は既存の仕組みでローカルに保存します。HTTPは信頼できるLANで利用してください。
 
-PushしてもMy Data DIYへの画面切り替えは自動では行いません。曲変更イベントで更新するため、再生停止後も最後の曲情報が残る場合があります。停止検知やアプリの自動切り替えは行いません。
+PushしてもMy Data DIYへの画面切り替えは自動では行いません。My Data DIYには再生停止後も最後の曲情報が残ります。
+
+### 停止したら時計に戻す
+
+送信タイミングを「再生停止時」にした送信先を **＋ Webhook** で追加し、LaMetricのDevice APIで時計ウィジェットを前面に出します。
+
+1. 時計ウィジェットのIDを調べます。
+   `curl -u "dev:<APIキー>" "http://<DEVICE_IP>:8080/api/v2/device/apps/com.lametric.clock"`
+   応答の `widgets` のキーがウィジェットIDです。
+2. 送信先を次のように設定します。
+   - 送信タイミング：再生停止時
+   - HTTPメソッド：PUT
+   - URL：`http://<DEVICE_IP>:8080/api/v2/device/apps/com.lametric.clock/widgets/<WIDGET_ID>/activate`
+   - 認証：Basic、ユーザー名 `dev`、パスワードにDevice API Key
+   - JSONテンプレート：`{}`
+3. 接続テストで時計に切り替わることを確認し、「すべて保存」。
 
 仕様確認：[公式のHTTP Push説明](https://help.lametric.com/support/solutions/articles/6000268373-my-data-diy-no-code-capabilities-)・[JSON形式](https://help.lametric.com/support/solutions/articles/6000225467-my-data-diy)・[Device APIのURLと認証](https://docs.lametric.com/en/latest/reference-docs/device-discovery.html)。My Data DIY固有のパスとWidget IDの扱いは[既存のPush実装例](https://community.homey.app/t/lametric-sky-display-local-http-push/116423)でも確認しています。
 
